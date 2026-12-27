@@ -204,17 +204,12 @@ input {
 @keyframes glow { 50% { box-shadow: 0 0 24px color-mix(in srgb, var(--c) 60%, transparent); } }
 .entry.new { animation: arrive .4s ease-out; }
 @keyframes arrive { from { opacity: 0; transform: translateY(-8px) scale(.97); } }
-.entry.imagine { border: 1px solid var(--c); border-radius: 12px; padding: 8px; font-style: italic;
-  background: linear-gradient(135deg, color-mix(in srgb, var(--c) 22%, transparent), #a78bfa22); }
 .typing { height: 22px; display: flex; gap: 5px; align-items: center; visibility: hidden; }
 .typing.on { visibility: visible; }
 .typing i { width: 7px; height: 7px; border-radius: 50%; background: var(--c); animation: hop 1s infinite; }
 .typing i:nth-child(2) { animation-delay: .15s; }
 .typing i:nth-child(3) { animation-delay: .3s; }
 @keyframes hop { 30% { transform: translateY(-5px); } 60% { transform: none; } }
-.chips { display: flex; flex-wrap: wrap; gap: 6px; width: 100%; }
-.compose .chips button { flex: 0 1 auto; max-width: 100%; font-size: 12.5px; border-radius: 20px; padding: 5px 10px; }
-.chips button[aria-pressed="true"] { border-color: var(--c); color: var(--c); }
 .edit { font-size: 12px; padding: 1px 7px; }
 .modal { position: fixed; inset: 0; z-index: 20; display: grid; place-items: center; padding: 16px;
   background: #050914e6; opacity: 0; visibility: hidden; transition: opacity .25s, visibility .25s; }
@@ -308,7 +303,6 @@ const firebaseConfig = {
 };
 
 const NAMES = { left: "BF", right: "GF" };   // default names; "left" data = BF, "right" data = GF
-const IMAGINE_IDEAS = ["us on a rainy rooftop with tea", "a slow walk by the river", "cooking dinner together"];
 const DEFAULT_ROOM = "room-k7Qm2xVd9RtLp4Ws";  // change to your own long, random key
 const MIN_ROOM_LENGTH = 12;                    // short PINs are easy to guess
 const MAX_MESSAGE_LENGTH = 500;
@@ -405,7 +399,6 @@ function buildCard(side) {
 
 // The single input bar. It is moved into your own (left) card once your role is known.
 const form = el("form", "compose");
-const chips = el("div", "chips");
 const input = el("input");
 input.maxLength = MAX_MESSAGE_LENGTH;
 input.autocomplete = "off";
@@ -415,17 +408,7 @@ const send = el("button", "send", "Send");
 send.type = "submit";
 const clear = el("button", "", "Clear");
 clear.type = "button";
-let imagining = false;
-const chip = (text, action) => {
-  const button = el("button", "", text);
-  button.type = "button";
-  button.addEventListener("click", action);
-  chips.append(button);
-  return button;
-};
-const mode = chip("✨ Imagine", () => { imagining = !imagining; render(); input.focus(); });
-const ideas = IMAGINE_IDEAS.map((idea) => chip(`Imagine: ${idea}`, () => sendMessage(role, idea, "imagine")));
-form.append(chips, input, send, clear);
+form.append(input, send, clear);
 input.addEventListener("keydown", (event) => {
   if (event.key === "Enter" && event.isComposing) event.preventDefault();
 });
@@ -434,9 +417,8 @@ input.addEventListener("blur", stopTyping);
 form.addEventListener("submit", (event) => {
   event.preventDefault();
   const text = input.value.trim();
-  if (text && sendMessage(role, text, imagining ? "imagine" : null)) {
+  if (text && sendMessage(role, text)) {
     input.value = "";
-    imagining = false;
     stopTyping();
     render();
   }
@@ -457,14 +439,14 @@ function timeText(ms) {
 function messagesOf(info) {
   const list = Object.entries(info.messages || {})
     .sort(([a], [b]) => (a < b ? -1 : 1))
-    .map(([key, value]) => ({ key, text: value.text, at: value.at, kind: value.kind }));
+    .map(([key, value]) => ({ key, text: value.text, at: value.at }));
   if (info.message) list.unshift({ key: null, text: info.message, at: info.messageAt });
   return list;
 }
 
 function renderMessages(box, messages) {
   const newest = messages.slice(-MAX_MESSAGES).reverse();
-  const title = (m, i) => [m.kind === "imagine" ? "✨ Imagine" : i === 0 ? "Latest" : "", timeText(m.at)].filter(Boolean).join(" · ");
+  const title = (m, i) => [i === 0 ? "Latest" : "", timeText(m.at)].filter(Boolean).join(" · ");
   const signature = JSON.stringify(newest.map((m) => [m.key, m.text]));
   if (box.dataset.signature === signature) {          // only times changed
     newest.forEach((m, i) => { box.children[i].firstChild.textContent = title(m, i); });
@@ -479,7 +461,7 @@ function renderMessages(box, messages) {
     return;
   }
   box.replaceChildren(...newest.map((m, i) => {
-    const entry = el("div", m.kind === "imagine" ? "entry imagine" : "entry");
+    const entry = el("div", "entry");
     if (seen && !seen.has(m.key)) entry.classList.add("new");
     entry.addEventListener("animationend", () => entry.classList.remove("new"));
     entry.append(el("small", "", title(m, i)), el("div", "", m.text));
@@ -526,9 +508,8 @@ function render() {
 
   const mine = messagesOf(data[role] || {});
   input.disabled = !role;
-  input.placeholder = imagining ? "Imagine…" : "Type a message";
-  mode.setAttribute("aria-pressed", imagining);
-  for (const button of [send, ...ideas]) button.disabled = !canEdit(role);
+  input.placeholder = "Type a message";
+  send.disabled = !canEdit(role);
   clear.disabled = !canEdit(role) || !mine.length;
   $("#gate").classList.toggle("open", !role);
   renderStats();
@@ -622,7 +603,7 @@ function toggleStatus(side, id) {
 }
 
 // Adds the new message and deletes the oldest ones in ONE atomic write.
-function sendMessage(side, text, kind) {
+function sendMessage(side, text) {
   if (!canEdit(side)) return false;
   problem = "";
   const stored = messagesOf(data[side] || {});
@@ -637,7 +618,7 @@ function sendMessage(side, text, kind) {
     }
   });
   const key = fb.push(sidePath(side, "messages")).key;
-  changes[`messages/${key}`] = { text: text.slice(0, MAX_MESSAGE_LENGTH), at: fb.serverTimestamp(), ...(kind && { kind }) };
+  changes[`messages/${key}`] = { text: text.slice(0, MAX_MESSAGE_LENGTH), at: fb.serverTimestamp() };
   fb.update(fb.ref(fb.db, `rooms/${room}/${side}`), changes).catch(reportError);
   recordActivity(text.slice(0, MAX_MESSAGE_LENGTH).split(/\s+/).filter(Boolean).length);
   return true;
@@ -758,7 +739,6 @@ if (matchMedia("(hover: hover) and (pointer: fine) and (prefers-reduced-motion: 
     });
   };
   for (const side of SIDES) magnify($(".options", cards[side].card), true, .08, 130);
-  magnify(chips, false, .14, 150);
 }
 
 // === [GOOGLE SIGN-IN] ===
