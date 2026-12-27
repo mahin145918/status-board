@@ -1,0 +1,897 @@
+<!--
+==========================================================================
+  LIVE STATUS BOARD  -  private two-person status + mini message board
+==========================================================================
+  HOW TO EDIT / ADD FEATURES  (search for the "=== [NAME] ===" markers)
+
+  1) PASTE firebaseConfig
+     Section  // === [CONFIG] ===  ->  firebaseConfig
+     Firebase console > Project settings > Your apps > Web app.
+     It MUST include "databaseURL" (create the Realtime Database first).
+
+  2) ADD / RENAME STATUS OPTIONS
+     Section  // === [STATUS OPTIONS] ===
+     Add a line:   { id: "sleeping", label: "Sleeping" },
+     Rename by changing "label" only. Keep "id" the same, because the
+     database remembers the selection by id. Numbering is automatic and
+     the message box always comes after the last option.
+
+  3) NAMES, COLORS, ROOM ID
+     Names and room:  // === [CONFIG] ===  ->  NAMES, DEFAULT_ROOM
+     Colors:          the :root block at the top of <style>
+
+  GOOGLE SIGN-IN SETUP
+     a. Console > Authentication > Sign-in method > enable "Google".
+     b. Authentication > Settings > Authorized domains > add your site domain.
+     c. Serve over https or localhost (not file://).
+     d. Add this block inside "rules", next to "rooms" (both levels):
+        "users": { "$uid": {
+          ".read":  "auth.uid === $uid",
+          ".write": "auth.uid === $uid" } }
+     Level 2 also needs, next to "left" and "right":
+        "stats": { ".write": "auth.uid === 'LEFT_ID' || auth.uid === 'RIGHT_ID'" }
+     and the two IDs must then be your Google IDs (Guide > Your ID).
+
+  4) DATABASE RULES (Firebase console > Realtime Database > Rules)
+     Until you use LEVEL 2, "only edit your own side" is enforced by this
+     page only, not by the database.
+
+     LEVEL 1 - anyone who knows the room key can read and write it,
+     but nobody can list rooms or touch the rest of the database:
+
+     {
+       "rules": {
+         "rooms": {
+           "$room": {
+             ".read":  "$room.length >= 12",
+             ".write": "$room.length >= 12",
+             "$side": {
+               "messages": {
+                 "$id": {
+                   "text": {
+                     ".validate": "newData.isString() && newData.val().length <= 500"
+                   }
+                 }
+               }
+             }
+           }
+         }
+       }
+     }
+
+     LEVEL 2 - only your two browsers:
+       a. Console > Authentication > Sign-in method > enable "Anonymous".
+       b. Set USE_ANONYMOUS_AUTH = true in [CONFIG] and re-upload.
+       c. Each person opens the page, taps "Guide", and copies "Your ID".
+       d. Publish these rules (replace the three CAPITAL values):
+
+     {
+       "rules": {
+         "rooms": {
+           "YOUR_ROOM_KEY": {
+             ".read": "auth.uid === 'LEFT_ID' || auth.uid === 'RIGHT_ID'",
+             "left":  { ".write": "auth.uid === 'LEFT_ID'" },
+             "right": { ".write": "auth.uid === 'RIGHT_ID'" }
+           }
+         }
+       }
+     }
+
+     Clearing browser data gives that person a new ID: update the rules.
+     With LEVEL 2, only rooms named in the rules will work.
+==========================================================================
+-->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<meta name="referrer" content="no-referrer">
+<title>Live Status Board</title>
+<style>
+/* === [COLORS] === */
+:root {
+  --bg: #0b1120;
+  --card: #121a2e;
+  --inner: #0e1628;
+  --line: #243049;
+  --text: #e6ebf5;
+  --muted: #8b97b1;
+  --left: #38bdf8;
+  --right: #f472b6;
+  --online: #22c55e;
+  --offline: #64748b;
+  --warn: #fbbf24;
+}
+
+/* === [LAYOUT] === */
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body {
+  margin: 0; min-height: 100vh;
+  background: var(--bg); color: var(--text);
+  font: 15px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+}
+main { max-width: 860px; margin: 0 auto; padding: 14px 12px 32px; }
+
+button, input { font: inherit; color: inherit; }
+button {
+  background: var(--inner); border: 1px solid var(--line);
+  border-radius: 10px; padding: 8px 12px; cursor: pointer;
+}
+button { position: relative; transform: scale(var(--s, 1)); transition: transform .16s cubic-bezier(.2,.8,.3,1.2), background .25s, border-color .25s, box-shadow .35s; }
+button:active:not(:disabled) { transform: scale(calc(var(--s, 1) * .97)); }
+button:disabled, input:disabled { cursor: default; }
+:focus-visible { outline: 2px solid var(--left); outline-offset: 2px; }
+
+.bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 10px; }
+.roles { display: flex; gap: 6px; flex: 1 1 280px; }
+.roles button { flex: 1; font-weight: 600; }
+.roles button[aria-pressed="true"] {
+  border-color: var(--c); color: var(--c);
+  background: color-mix(in srgb, var(--c) 16%, var(--inner));
+}
+.room { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
+.room input { flex: 1 1 180px; min-width: 0; }
+input {
+  background: var(--inner); border: 1px solid var(--line);
+  border-radius: 10px; padding: 8px 10px; font-size: 16px;
+}
+
+.banner {
+  border: 1px solid var(--warn); color: var(--warn);
+  border-radius: 10px; padding: 9px 12px; margin-bottom: 10px;
+}
+
+/* === [CARDS] === */
+/* Both cards share the same grid rows, so item N always lines up left/right. */
+.board {
+  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-rows: auto auto auto; column-gap: 10px;
+}
+.card {
+  display: grid; grid-row: span 3; grid-template-rows: subgrid; row-gap: 10px;
+  background: var(--card); border: 1px solid var(--line);
+  border-top: 3px solid var(--c); border-radius: 16px; padding: 12px;
+}
+.card[data-side="left"]  { --c: var(--left); }
+.card[data-side="right"] { --c: var(--right); }
+.card.mine { border-color: var(--c); }
+
+.name { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0; font-size: 18px; }
+.name span:nth-child(2) { overflow-wrap: anywhere; }
+.you { font-size: 11px; color: var(--c); border: 1px solid var(--c); border-radius: 20px; padding: 0 7px; }
+.dot { width: 11px; height: 11px; border-radius: 50%; background: var(--offline); flex: none; }
+.dot.on { background: var(--online); box-shadow: 0 0 0 3px #22c55e33, 0 0 12px var(--online); }
+.presence, .current { font-size: 12.5px; color: var(--muted); }
+.current { color: var(--c); font-weight: 600; min-height: 1.4em; }
+
+.options { display: grid; grid-auto-rows: 1fr; gap: 6px; }
+.option {
+  display: flex; align-items: center; gap: 8px; text-align: left;
+  width: 100%; min-height: 46px;
+}
+.option .num { color: var(--muted); font-size: 12px; min-width: 1.2em; }
+.option.active {
+  border-color: var(--c); font-weight: 700;
+  background: color-mix(in srgb, var(--c) 24%, var(--inner));
+  box-shadow: 0 0 14px color-mix(in srgb, var(--c) 35%, transparent);
+}
+.option.active .num { color: var(--c); }
+
+.messaging { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.label { font-size: 12px; color: var(--muted); }
+.display {
+  flex: 1; min-height: 84px; max-height: 340px; overflow-y: auto;
+  background: var(--inner); border: 1px dashed var(--line); border-radius: 10px;
+  padding: 10px; white-space: pre-wrap; overflow-wrap: anywhere;
+}
+.display.empty { color: var(--muted); }
+.entry + .entry { border-top: 1px solid var(--line); margin-top: 8px; padding-top: 8px; }
+.entry small { display: block; font-size: 11.5px; color: var(--muted); }
+.entry:first-child small { color: var(--c); font-weight: 700; }
+.compose { display: flex; flex-wrap: wrap; gap: 6px; }
+.compose input { flex: 1 1 140px; min-width: 0; width: 100%; }
+.compose button { flex: 1 0 auto; }
+.compose .send { border-color: var(--c); color: var(--c); font-weight: 700; }
+.compose button:disabled, .compose input:disabled { opacity: .45; }
+
+/* === [EXTRAS] === */
+.stats { flex: 1 1 220px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.stats small { display: block; font-weight: 400; color: var(--muted); }
+.option.active { animation: glow 2.4s ease-in-out infinite; }
+@keyframes glow { 50% { box-shadow: 0 0 24px color-mix(in srgb, var(--c) 60%, transparent); } }
+.entry.new { animation: arrive .4s ease-out; }
+@keyframes arrive { from { opacity: 0; transform: translateY(-8px) scale(.97); } }
+.entry.imagine { border: 1px solid var(--c); border-radius: 12px; padding: 8px; font-style: italic;
+  background: linear-gradient(135deg, color-mix(in srgb, var(--c) 22%, transparent), #a78bfa22); }
+.typing { height: 22px; display: flex; gap: 5px; align-items: center; visibility: hidden; }
+.typing.on { visibility: visible; }
+.typing i { width: 7px; height: 7px; border-radius: 50%; background: var(--c); animation: hop 1s infinite; }
+.typing i:nth-child(2) { animation-delay: .15s; }
+.typing i:nth-child(3) { animation-delay: .3s; }
+@keyframes hop { 30% { transform: translateY(-5px); } 60% { transform: none; } }
+.chips { display: flex; flex-wrap: wrap; gap: 6px; width: 100%; }
+.compose .chips button { flex: 0 1 auto; max-width: 100%; font-size: 12.5px; border-radius: 20px; padding: 5px 10px; }
+.chips button[aria-pressed="true"] { border-color: var(--c); color: var(--c); }
+.edit { font-size: 12px; padding: 1px 7px; }
+.modal { position: fixed; inset: 0; z-index: 20; display: grid; place-items: center; padding: 16px;
+  background: #050914e6; opacity: 0; visibility: hidden; transition: opacity .25s, visibility .25s; }
+.modal.open { opacity: 1; visibility: visible; }
+.sheet { width: min(360px, 100%); background: var(--card); border: 1px solid var(--line); border-radius: 18px;
+  padding: 20px; display: grid; gap: 10px; transform: translateY(14px) scale(.95); transition: transform .25s; }
+.modal.open .sheet { transform: none; }
+.sheet h2 { margin: 0; font-size: 19px; }
+.sheet p { margin: 0; color: var(--muted); }
+@media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
+
+/* === [GUIDE] === */
+#guide {
+  background: var(--card); border: 1px solid var(--line); border-radius: 14px;
+  padding: 4px 16px 12px; margin-bottom: 10px; font-size: 14px;
+}
+#guide code { background: var(--inner); border-radius: 5px; padding: 1px 5px; overflow-wrap: anywhere; }
+#guide li { margin-bottom: 6px; }
+
+@media (max-width: 480px) {
+  main { padding: 10px 8px 24px; }
+  .board { column-gap: 6px; }
+  .card { padding: 8px; border-radius: 12px; }
+  .option { gap: 5px; padding: 7px 6px; font-size: 13px; }
+  .name { font-size: 16px; gap: 6px; }
+}
+</style>
+</head>
+<body>
+<main>
+  <div class="bar">
+    <div class="stats" id="stats" aria-live="polite"></div>
+    <button type="button" id="googleBtn">Sign in with Google</button>
+    <button type="button" id="roomBtn" aria-expanded="false">Room / PIN</button>
+    <button type="button" id="guideBtn" aria-expanded="false">Guide</button>
+  </div>
+
+  <form class="room" id="roomForm" hidden>
+    <input id="roomInput" aria-label="Room key" autocomplete="off" autocapitalize="off" spellcheck="false">
+    <button type="submit">Join room</button>
+    <button type="button" id="copyBtn">Copy link</button>
+  </form>
+
+  <section id="guide" hidden>
+    <h3>How to Edit / Add Features</h3>
+    <ol>
+      <li><b>Firebase config:</b> paste it into <code>firebaseConfig</code> under <code>[CONFIG]</code>. Include <code>databaseURL</code>.</li>
+      <li><b>Status options:</b> under <code>[STATUS OPTIONS]</code>, add <code>{ id: "sleeping", label: "Sleeping" }</code>. To rename, change only <code>label</code>.</li>
+      <li><b>Default names and room:</b> <code>NAMES</code> and <code>DEFAULT_ROOM</code> under <code>[CONFIG]</code>. <b>Colors:</b> <code>[COLORS]</code> at the top of the styles.</li>
+      <li><b>Security:</b> Firebase console, Realtime Database, Rules. The two ready-made rule sets are in the comment at the very top of this file. For "only our two browsers", enable Anonymous sign-in, set <code>USE_ANONYMOUS_AUTH</code> to <code>true</code>, and put both IDs in the Level 2 rules.</li>
+    </ol>
+    <p>Your ID: <code id="uid">shown when USE_ANONYMOUS_AUTH is on</code></p>
+  </section>
+
+  <div class="banner" id="banner" role="status" hidden></div>
+
+  <div class="board" id="board"></div>
+</main>
+
+<div class="modal" id="gate" role="dialog" aria-modal="true" aria-labelledby="gateTitle">
+  <div class="sheet">
+    <h2 id="gateTitle">Who are you?</h2>
+    <p>Your role locks on this account and browser.</p>
+    <button type="button" data-role="left" style="--c: var(--left)">BF</button>
+    <button type="button" data-role="right" style="--c: var(--right)">GF</button>
+    <button type="button" id="restoreBtn">Sign in with Google to restore</button>
+    <p id="gateNote" role="status"></p>
+  </div>
+</div>
+
+<div class="modal" id="nameModal" role="dialog" aria-modal="true" aria-label="Edit your display name">
+  <form class="sheet" id="nameForm">
+    <h2>Your display name</h2>
+    <p>Your role and side stay the same. Leave empty for the default.</p>
+    <input id="nameInput" maxlength="24" autocomplete="off" aria-label="Display name">
+    <button type="submit">Save name</button>
+    <button type="button" id="nameCancel">Cancel</button>
+  </form>
+</div>
+
+<script type="module">
+// === [CONFIG] ===
+const firebaseConfig = {
+  apiKey: "AIzaSyBxtbhXdV8FG2KNmymfxGDRqK9e6S2bEgk",
+  authDomain: "daily-movement-957bb.firebaseapp.com",
+  databaseURL: "https://daily-movement-957bb-default-rtdb.asia-southeast1.firebasedatabase.app",
+  projectId: "daily-movement-957bb",
+  storageBucket: "daily-movement-957bb.firebasestorage.app",
+  messagingSenderId: "315260999074",
+  appId: "1:315260999074:web:d557279f83ea09a2814efb"
+};
+
+const NAMES = { left: "BF", right: "GF" };   // default names; "left" data = BF, "right" data = GF
+const IMAGINE_IDEAS = ["us on a rainy rooftop with tea", "a slow walk by the river", "cooking dinner together"];
+const DEFAULT_ROOM = "room-k7Qm2xVd9RtLp4Ws";  // change to your own long, random key
+const MIN_ROOM_LENGTH = 12;                    // short PINs are easy to guess
+const MAX_MESSAGE_LENGTH = 500;
+const MAX_MESSAGES = 10;                       // history kept on each side
+const ALLOW_MULTIPLE_STATUS = false;           // true = several options can be on at once
+const USE_ANONYMOUS_AUTH = false;              // true = needed for Level 2 rules
+const SDK = "https://www.gstatic.com/firebasejs/10.14.1/";
+
+// === [STATUS OPTIONS] ===
+const STATUS_OPTIONS = [
+  { id: "reading",   label: "Reading" },
+  { id: "sitting",   label: "Just sitting" },
+  { id: "busy",      label: "Busy" },
+  { id: "free",      label: "Free — you can message" },
+  { id: "eating",    label: "Eating" },
+  { id: "scrolling", label: "Scrolling" }
+];
+
+// === [STATE] ===
+const SIDES = ["left", "right"];
+const store = {
+  get(key) { try { return localStorage.getItem(key); } catch { return null; } },
+  set(key, value) { try { localStorage.setItem(key, value); } catch {} }
+};
+const cleanRoom = (text) => (text || "").trim().replace(/[^A-Za-z0-9_-]/g, "").slice(0, 64);
+const validRoom = (text) => cleanRoom(text).length >= MIN_ROOM_LENGTH ? cleanRoom(text) : "";
+const roomFromLink = () => validRoom(new URLSearchParams(location.hash.slice(1)).get("room"));
+
+let role = SIDES.includes(store.get("board.role")) ? store.get("board.role") : null;
+let room = roomFromLink() || validRoom(store.get("board.room")) || DEFAULT_ROOM;
+let connected = false;
+let loaded = false;          // true once this room's data has arrived
+let data = {};               // { left: {...}, right: {...} }
+let problem = "";            // error text for the banner
+let fb = null;               // Firebase functions + database
+let unsubscribeRoom = null;
+let presence = null;         // this tab's connection entry
+
+// === [UI RENDER] ===
+const $ = (selector, parent = document) => parent.querySelector(selector);
+const el = (tag, className, text) => {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined) node.textContent = text;
+  return node;
+};
+const cards = {};
+
+function buildCard(side) {
+  const card = el("article", "card");
+  card.dataset.side = side;
+
+  const header = el("header");
+  const name = el("h2", "name");
+  const dot = el("span", "dot");
+  const you = el("span", "you");
+  const title = el("span", "", NAMES[side]);
+  const edit = el("button", "edit", "Edit name");
+  edit.type = "button";
+  edit.addEventListener("click", () => {
+    $("#nameInput").value = data[side]?.name || "";
+    $("#nameModal").classList.add("open");
+    setTimeout(() => $("#nameInput").focus(), 60);
+  });
+  name.append(dot, title, you, edit);
+  const presenceText = el("div", "presence");
+  const current = el("div", "current");
+  header.append(name, presenceText, current);
+
+  const list = el("div", "options");
+  const buttons = STATUS_OPTIONS.map((option, index) => {
+    const button = el("button", "option");
+    button.type = "button";
+    button.dataset.id = option.id;
+    button.append(el("span", "num", index + 1), el("span", "", option.label));
+    button.addEventListener("click", () => toggleStatus(side, option.id));
+    list.append(button);
+    return button;
+  });
+
+  const messaging = el("div", "messaging");
+  const label = el("div", "label", `${STATUS_OPTIONS.length + 1}. Last ${MAX_MESSAGES} messages`);
+  const display = el("div", "display");
+  display.setAttribute("aria-live", "polite");
+  const typing = el("div", "typing");
+  typing.setAttribute("aria-label", "typing");
+  typing.append(el("i"), el("i"), el("i"));
+  messaging.append(label, display, typing);
+
+  card.append(header, list, messaging);
+  $("#board").append(card);
+  cards[side] = { card, dot, you, title, edit, presenceText, current, buttons, messaging, display, typing };
+}
+
+// The single input bar. It is moved into your own (left) card once your role is known.
+const form = el("form", "compose");
+const chips = el("div", "chips");
+const input = el("input");
+input.maxLength = MAX_MESSAGE_LENGTH;
+input.autocomplete = "off";
+input.enterKeyHint = "send";
+input.setAttribute("aria-label", "Your message");
+const send = el("button", "send", "Send");
+send.type = "submit";
+const clear = el("button", "", "Clear");
+clear.type = "button";
+let imagining = false;
+const chip = (text, action) => {
+  const button = el("button", "", text);
+  button.type = "button";
+  button.addEventListener("click", action);
+  chips.append(button);
+  return button;
+};
+const mode = chip("✨ Imagine", () => { imagining = !imagining; render(); input.focus(); });
+const ideas = IMAGINE_IDEAS.map((idea) => chip(`Imagine: ${idea}`, () => sendMessage(role, idea, "imagine")));
+form.append(chips, input, send, clear);
+input.addEventListener("keydown", (event) => {
+  if (event.key === "Enter" && event.isComposing) event.preventDefault();
+});
+input.addEventListener("input", () => (input.value.trim() ? startTyping() : stopTyping()));
+input.addEventListener("blur", stopTyping);
+form.addEventListener("submit", (event) => {
+  event.preventDefault();
+  const text = input.value.trim();
+  if (text && sendMessage(role, text, imagining ? "imagine" : null)) {
+    input.value = "";
+    imagining = false;
+    stopTyping();
+    render();
+  }
+});
+clear.addEventListener("click", () => clearMessages(role));
+
+function timeText(ms) {
+  if (typeof ms !== "number") return "";
+  const date = new Date(ms);
+  const time = date.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+  return date.toDateString() === new Date().toDateString()
+    ? time
+    : `${date.toLocaleDateString([], { day: "numeric", month: "short" })}, ${time}`;
+}
+
+// Stored messages for one side, oldest first. Push keys sort by creation time.
+// A message saved by the previous one-message version counts as the oldest.
+function messagesOf(info) {
+  const list = Object.entries(info.messages || {})
+    .sort(([a], [b]) => (a < b ? -1 : 1))
+    .map(([key, value]) => ({ key, text: value.text, at: value.at, kind: value.kind }));
+  if (info.message) list.unshift({ key: null, text: info.message, at: info.messageAt });
+  return list;
+}
+
+function renderMessages(box, messages) {
+  const newest = messages.slice(-MAX_MESSAGES).reverse();
+  const title = (m, i) => [m.kind === "imagine" ? "✨ Imagine" : i === 0 ? "Latest" : "", timeText(m.at)].filter(Boolean).join(" · ");
+  const signature = JSON.stringify(newest.map((m) => [m.key, m.text]));
+  if (box.dataset.signature === signature) {          // only times changed
+    newest.forEach((m, i) => { box.children[i].firstChild.textContent = title(m, i); });
+    return;
+  }
+  const seen = box.seen;                              // undefined on first load: no animation
+  if (loaded) box.seen = new Set(newest.map((m) => m.key));
+  box.dataset.signature = signature;
+  box.classList.toggle("empty", !newest.length);
+  if (!newest.length) {
+    box.textContent = "No messages yet";
+    return;
+  }
+  box.replaceChildren(...newest.map((m, i) => {
+    const entry = el("div", m.kind === "imagine" ? "entry imagine" : "entry");
+    if (seen && !seen.has(m.key)) entry.classList.add("new");
+    entry.addEventListener("animationend", () => entry.classList.remove("new"));
+    entry.append(el("small", "", title(m, i)), el("div", "", m.text));
+    return entry;
+  }));
+  box.scrollTop = 0;
+}
+
+const canEdit = (side) => role === side && connected && loaded;
+
+function render() {
+  for (const side of SIDES) {
+    const ui = cards[side];
+    const info = data[side] || {};
+    const online = connected && loaded && Boolean(info.connections);
+    const active = STATUS_OPTIONS.filter((o) => info.statuses && info.statuses[o.id]);
+
+    ui.card.classList.toggle("mine", role === side);
+    ui.card.style.order = !role || role === side ? 1 : 2;
+    ui.you.textContent = role === side ? "Me" : "Partner";
+    ui.you.hidden = !role;
+    ui.title.textContent = info.name || NAMES[side];
+    ui.edit.hidden = role !== side;
+    ui.edit.disabled = !canEdit(side);
+    ui.typing.classList.toggle("on", role !== side && online && isTyping(info));
+    if (role === side && form.parentNode !== ui.messaging) ui.messaging.append(form);
+    ui.dot.classList.toggle("on", online);
+    ui.presenceText.textContent =
+      !connected || !loaded ? "Connecting…" :
+      online ? "Online" :
+      info.lastSeen ? `Offline · seen ${timeText(info.lastSeen)}` : "Offline";
+    ui.current.textContent = active.map((o) => o.label).join(" · ") || "No status set";
+
+    for (const button of ui.buttons) {
+      const on = active.some((o) => o.id === button.dataset.id);
+      button.classList.toggle("active", on);
+      button.setAttribute("aria-pressed", on);
+      button.disabled = !canEdit(side);
+    }
+
+    const messages = messagesOf(info);
+    renderMessages(ui.display, messages);
+  }
+
+  const mine = messagesOf(data[role] || {});
+  input.disabled = !role;
+  input.placeholder = imagining ? "Imagine…" : "Type a message";
+  mode.setAttribute("aria-pressed", imagining);
+  for (const button of [send, ...ideas]) button.disabled = !canEdit(role);
+  clear.disabled = !canEdit(role) || !mine.length;
+  $("#gate").classList.toggle("open", !role);
+  renderStats();
+
+  const notice = problem
+    || (fb && !connected ? "Not connected. Trying to reconnect…" : "");
+  $("#banner").textContent = notice;
+  $("#banner").hidden = !notice;
+}
+
+// === [FIREBASE SYNC] ===
+const sidePath = (side, key) => fb.ref(fb.db, `rooms/${room}/${side}/${key}`);
+
+function reportError(error) {
+  console.error(error);
+  problem = /permission/i.test(`${error.code} ${error.message}`)
+    ? "The database refused access. Check your Realtime Database rules and room key."
+    : `Something went wrong: ${error.message}`;
+  render();
+}
+
+function watchRoom() {
+  if (unsubscribeRoom) unsubscribeRoom();
+  data = {};
+  loaded = false;
+  render();
+  unsubscribeRoom = fb.onValue(fb.ref(fb.db, `rooms/${room}`), (snapshot) => {
+    data = snapshot.val() || {};
+    loaded = true;
+    render();
+  }, reportError);
+}
+
+// === [TYPING] ===
+let typingSent = 0, typingTimer = 0, clockOffset = 0;
+function startTyping() {
+  if (!canEdit(role)) return;
+  clearTimeout(typingTimer);
+  typingTimer = setTimeout(stopTyping, 4000);
+  if (Date.now() - typingSent < 2000) return;
+  typingSent = Date.now();
+  fb.set(sidePath(role, "typing"), fb.serverTimestamp()).catch(reportError);
+}
+function stopTyping() {
+  clearTimeout(typingTimer);
+  if (!typingSent || !fb || !role) return;
+  typingSent = 0;
+  fb.remove(sidePath(role, "typing")).catch(reportError);
+}
+const isTyping = (info) => typeof info.typing === "number" && Date.now() + clockOffset - info.typing < 6000;
+
+// === [STREAK + WORDS] ===
+// A day counts when either of you sends a message or sets a status.
+const dayKey = (date = new Date()) => new Intl.DateTimeFormat("en-CA", { year: "numeric", month: "2-digit", day: "2-digit" }).format(date);
+function recordActivity(words) {
+  fb.update(fb.ref(fb.db, `rooms/${room}/stats/days/${dayKey()}/${role}`),
+    { words: fb.increment(words), actions: fb.increment(1) }).catch(reportError);
+}
+function totals() {
+  const days = data.stats?.days || {};
+  const wordsOn = (day) => SIDES.reduce((sum, side) => sum + (days[day]?.[side]?.words || 0), 0);
+  const cursor = new Date();
+  cursor.setHours(12, 0, 0, 0);
+  if (!days[dayKey(cursor)]) cursor.setDate(cursor.getDate() - 1);   // today is still open
+  let streak = 0;
+  while (days[dayKey(cursor)]) { streak++; cursor.setDate(cursor.getDate() - 1); }
+  return { streak, today: wordsOn(dayKey()), words: Object.keys(days).reduce((sum, day) => sum + wordsOn(day), 0) };
+}
+function renderStats() {
+  const t = totals();
+  $("#stats").replaceChildren(loaded ? `🔥 ${t.streak}-day streak` : "Loading streak…",
+    el("small", "", loaded ? `${t.today} words today · ${t.words} total, both of you` : ""));
+  if (loaded) saveProfile(t);
+}
+
+// Only user actions write status and messages. Loading or refreshing never does.
+function toggleStatus(side, id) {
+  if (!canEdit(side)) return;
+  const current = { ...(data[side]?.statuses || {}) };
+  const wasOn = Boolean(current[id]);
+  let next;
+  if (ALLOW_MULTIPLE_STATUS) {
+    if (wasOn) delete current[id]; else current[id] = true;
+    next = current;
+  } else {
+    next = wasOn ? null : { [id]: true };
+  }
+  problem = "";
+  fb.set(sidePath(side, "statuses"), next).catch(reportError);
+  if (next && Object.keys(next).length) recordActivity(0);
+}
+
+// Adds the new message and deletes the oldest ones in ONE atomic write.
+function sendMessage(side, text, kind) {
+  if (!canEdit(side)) return false;
+  problem = "";
+  const stored = messagesOf(data[side] || {});
+  const dropCount = Math.max(0, stored.length - (MAX_MESSAGES - 1));
+  const changes = { message: null, messageAt: null };   // fields of the old version
+  stored.forEach((old, index) => {
+    if (old.key === null) {
+      // Move the old single message into the list if it is still among the newest.
+      if (index >= dropCount) changes["messages/-0legacy"] = { text: old.text, at: old.at || null };
+    } else if (index < dropCount) {
+      changes[`messages/${old.key}`] = null;
+    }
+  });
+  const key = fb.push(sidePath(side, "messages")).key;
+  changes[`messages/${key}`] = { text: text.slice(0, MAX_MESSAGE_LENGTH), at: fb.serverTimestamp(), ...(kind && { kind }) };
+  fb.update(fb.ref(fb.db, `rooms/${room}/${side}`), changes).catch(reportError);
+  recordActivity(text.slice(0, MAX_MESSAGE_LENGTH).split(/\s+/).filter(Boolean).length);
+  return true;
+}
+
+function clearMessages(side) {
+  if (!canEdit(side)) return;
+  problem = "";
+  fb.update(fb.ref(fb.db, `rooms/${room}/${side}`), { messages: null, message: null, messageAt: null })
+    .catch(reportError);
+}
+
+// === [PRESENCE] ===
+// Each open tab adds its own entry under <side>/connections, so closing one
+// tab does not show you offline while another is still open.
+async function startPresence() {
+  stopPresence();
+  if (!fb || !connected || !role) return;
+  const entry = fb.push(sidePath(role, "connections"));
+  const mine = { entry, lastSeen: sidePath(role, "lastSeen") };
+  presence = mine;
+  try {
+    // Register the server-side cleanup BEFORE announcing "online".
+    await fb.onDisconnect(mine.entry).remove();
+    await fb.onDisconnect(sidePath(role, "typing")).remove();
+    await fb.onDisconnect(mine.lastSeen).set(fb.serverTimestamp());
+    if (presence !== mine) return;
+    await fb.set(mine.entry, true);
+  } catch (error) {
+    reportError(error);
+  }
+}
+
+function stopPresence() {
+  if (!presence) return;
+  const { entry, lastSeen } = presence;
+  presence = null;
+  fb.onDisconnect(entry).cancel().catch(reportError);
+  fb.onDisconnect(lastSeen).cancel().catch(reportError);
+  fb.remove(entry).catch(reportError);
+  if (connected) fb.set(lastSeen, fb.serverTimestamp()).catch(reportError);
+}
+
+// === [CONTROLS] ===
+// The role can be set once. There is no switcher.
+function setRole(next) {
+  if (role || !SIDES.includes(next)) return;
+  role = next;
+  store.set("board.role", role);
+  startPresence();
+  render();
+}
+
+// The room key lives in the link (after #), so one shared link opens the same room.
+function writeLink() {
+  history.replaceState(null, "", `#room=${room}`);
+  $("#roomInput").value = room;
+  store.set("board.room", room);
+}
+
+function joinRoom(next) {
+  if (next !== room) {
+    stopTyping();
+    stopPresence();
+    room = next;
+    problem = "";
+    input.value = "";
+    if (fb) { watchRoom(); startPresence(); }
+  }
+  writeLink();
+  render();
+}
+
+function togglePanel(button, panel) {
+  panel.hidden = !panel.hidden;
+  button.setAttribute("aria-expanded", !panel.hidden);
+}
+
+SIDES.forEach(buildCard);
+// Two taps, because the choice is permanent.
+for (const button of document.querySelectorAll("[data-role]")) {
+  const side = button.dataset.role;
+  button.addEventListener("click", () => {
+    if (button.dataset.sure) return setRole(side);
+    for (const other of document.querySelectorAll("[data-role]")) {
+      delete other.dataset.sure;
+      other.textContent = NAMES[other.dataset.role];
+    }
+    button.dataset.sure = "1";
+    button.textContent = `Tap again to lock in ${NAMES[side]}`;
+  });
+}
+const closeName = () => $("#nameModal").classList.remove("open");
+$("#nameCancel").addEventListener("click", closeName);
+$("#nameModal").addEventListener("keydown", (event) => { if (event.key === "Escape") closeName(); });
+$("#nameForm").addEventListener("submit", (event) => {
+  event.preventDefault();
+  if (canEdit(role)) fb.set(sidePath(role, "name"), $("#nameInput").value.trim().slice(0, 24) || null).catch(reportError);
+  closeName();
+});
+
+// === [DOCK HOVER] === mouse / trackpad only
+if (matchMedia("(hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference)").matches) {
+  const magnify = (group, vertical, boost, reach) => {
+    group.addEventListener("pointermove", (event) => {
+      for (const button of group.children) {
+        const box = button.getBoundingClientRect();
+        const dx = event.clientX - (box.left + box.width / 2);
+        const dy = event.clientY - (box.top + box.height / 2);
+        const distance = vertical ? Math.abs(dy) : Math.hypot(dx, dy);
+        const near = button.disabled ? 0 : Math.max(0, 1 - distance / reach);
+        button.style.setProperty("--s", 1 + boost * near * near);
+        button.style.zIndex = Math.round(near * 10);
+      }
+    });
+    group.addEventListener("pointerleave", () => {
+      for (const button of group.children) { button.style.removeProperty("--s"); button.style.zIndex = ""; }
+    });
+  };
+  for (const side of SIDES) magnify($(".options", cards[side].card), true, .08, 130);
+  magnify(chips, false, .14, 150);
+}
+
+// === [GOOGLE SIGN-IN] ===
+let auth = null, authSdk = null, user = null, savedProfile = "", profileReady = false;
+const hadRoom = roomFromLink() || validRoom(store.get("board.room"));
+function authMessage(text) { $("#gateNote").textContent = text; problem = text; render(); }
+function authError(error) {
+  console.error(error);
+  const code = error.code || "";
+  if (/popup-closed|cancelled-popup/.test(code)) return;
+  authMessage(
+    /operation-not-allowed|configuration-not-found/.test(code) ? "Google sign-in is off. Enable it in Firebase Console > Authentication > Sign-in method. The board still works." :
+    /unauthorized-domain/.test(code) ? "Add this domain in Firebase Console > Authentication > Settings > Authorized domains." :
+    /permission/i.test(`${code} ${error.message}`) ? "Signed in, but the profile was refused. Add the \"users\" rule (top of index.html)." :
+    `Google sign-in failed: ${error.message}`);
+}
+async function googleClick() {
+  if (!auth) return authMessage("Sign-in is still loading. Try again in a moment.");
+  if (user && !user.isAnonymous) return authSdk.signOut(auth).catch(authError);
+  const provider = new authSdk.GoogleAuthProvider();
+  problem = "";
+  try {
+    await authSdk.signInWithPopup(auth, provider);
+  } catch (error) {
+    if (/popup-blocked|operation-not-supported/.test(error.code)) {
+      authSdk.signInWithRedirect(auth, provider).catch(authError);
+    } else authError(error);
+  }
+}
+$("#googleBtn").addEventListener("click", googleClick);
+$("#restoreBtn").addEventListener("click", googleClick);
+
+async function onUser(next) {
+  user = next;
+  savedProfile = "";
+  profileReady = false;
+  const google = user && !user.isAnonymous;
+  $("#googleBtn").textContent = google ? "Sign out" : "Sign in with Google";
+  $("#restoreBtn").hidden = Boolean(google);
+  if (user) $("#uid").textContent = user.uid;
+  if (!fb) return;
+  if (google) {
+    try {
+      const profile = (await fb.get(fb.ref(fb.db, `users/${user.uid}`))).val() || {};
+      if (!role && !hadRoom && validRoom(profile.room)) joinRoom(profile.room);
+      if (SIDES.includes(profile.role) && profile.role !== role) {   // the account's locked role wins
+        stopTyping();
+        stopPresence();
+        role = null;
+        setRole(profile.role);
+      }
+      profileReady = true;
+    } catch (error) { authError(error); }
+  }
+  problem = /refused access/.test(problem) ? "" : problem;
+  watchRoom();                       // retry with the new sign-in
+  startPresence();
+}
+// Keeps role, room and a stats snapshot under your UID.
+function saveProfile(t) {
+  if (!profileReady || !user || user.isAnonymous || !role || !connected) return;
+  const next = JSON.stringify([role, room, t]);
+  if (next === savedProfile) return;
+  savedProfile = next;
+  fb.update(fb.ref(fb.db, `users/${user.uid}`), { role, room, [`rooms/${room}`]: t }).catch(authError);
+}
+
+$("#roomBtn").addEventListener("click", () => togglePanel($("#roomBtn"), $("#roomForm")));
+$("#guideBtn").addEventListener("click", () => togglePanel($("#guideBtn"), $("#guide")));
+$("#roomForm").addEventListener("submit", (event) => {
+  event.preventDefault();
+  const next = validRoom($("#roomInput").value);
+  if (!next) {
+    alert(`Use at least ${MIN_ROOM_LENGTH} letters, numbers, "-" or "_".`);
+    return;
+  }
+  joinRoom(next);
+});
+$("#copyBtn").addEventListener("click", async () => {
+  try {
+    await navigator.clipboard.writeText(location.href);
+    $("#copyBtn").textContent = "Copied";
+    setTimeout(() => { $("#copyBtn").textContent = "Copy link"; }, 1500);
+  } catch {
+    prompt("Copy this link:", location.href);
+  }
+});
+window.addEventListener("hashchange", () => joinRoom(roomFromLink() || room));
+writeLink();
+render();
+
+// === [START] ===
+async function start() {
+  if (Object.values(firebaseConfig).some((v) => v.includes("PASTE_"))) {
+    problem = "Setup needed: paste your firebaseConfig into the [CONFIG] section of index.html.";
+    render();
+    return;
+  }
+  const [appSdk, dbSdk] = await Promise.all([
+    import(SDK + "firebase-app.js"),
+    import(SDK + "firebase-database.js")
+  ]);
+  const app = appSdk.initializeApp(firebaseConfig);
+
+  fb = { ...dbSdk, db: dbSdk.getDatabase(app) };
+  try {
+    authSdk = await import(SDK + "firebase-auth.js");
+    auth = authSdk.getAuth(app);
+    authSdk.getRedirectResult(auth).catch(authError);
+    await auth.authStateReady();
+    if (!auth.currentUser && USE_ANONYMOUS_AUTH) await authSdk.signInAnonymously(auth);
+    authSdk.onAuthStateChanged(auth, (next) => onUser(next).catch(reportError));
+  } catch (error) {
+    authError(error);
+    watchRoom();
+  }
+
+  fb.onValue(fb.ref(fb.db, ".info/serverTimeOffset"), (snapshot) => { clockOffset = snapshot.val() || 0; });
+  fb.onValue(fb.ref(fb.db, ".info/connected"), (snapshot) => {
+    connected = snapshot.val() === true;
+    if (connected) {
+      startPresence();
+    } else if (presence) {
+      // The server cleans up by itself. This also removes any write still queued here.
+      fb.remove(presence.entry).catch(reportError);
+      presence = null;
+    }
+    render();
+  });
+  setInterval(() => { if (loaded) render(); }, 2000);   // expires stale typing dots, rolls the date
+}
+
+start().catch(reportError);
+</script>
+</body>
+</html>
