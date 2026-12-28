@@ -181,17 +181,18 @@ input {
 .option.active .num { color: var(--c); }
 
 .messaging { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
-.label { font-size: 12px; color: var(--muted); }
+.label { font-size: 12px; color: var(--muted); flex: none; }
 .display {
-  flex: 1; min-height: 84px; max-height: 340px; overflow-y: auto;
+  height: 196px; max-height: 196px; overflow-y: auto; flex: none;
   background: var(--inner); border: 1px dashed var(--line); border-radius: 10px;
   padding: 10px; white-space: pre-wrap; overflow-wrap: anywhere;
+  scroll-behavior: smooth;
 }
-.display.empty { color: var(--muted); }
+.display.empty { color: var(--muted); display: flex; align-items: flex-end; }
 .entry + .entry { border-top: 1px solid var(--line); margin-top: 8px; padding-top: 8px; }
 .entry small { display: block; font-size: 11.5px; color: var(--muted); }
-.entry:first-child small { color: var(--c); font-weight: 700; }
-.compose { display: flex; flex-wrap: wrap; gap: 6px; }
+.entry:last-child small { color: var(--c); font-weight: 700; }
+.compose { display: flex; flex-wrap: wrap; gap: 6px; flex: none; }
 .compose input { flex: 1 1 140px; min-width: 0; width: 100%; }
 .compose button { flex: 1 0 auto; }
 .compose .send { border-color: var(--c); color: var(--c); font-weight: 700; }
@@ -202,9 +203,9 @@ input {
 .stats small { display: block; font-weight: 400; color: var(--muted); }
 .option.active { animation: glow 2.4s ease-in-out infinite; }
 @keyframes glow { 50% { box-shadow: 0 0 24px color-mix(in srgb, var(--c) 60%, transparent); } }
-.entry.new { animation: arrive .4s ease-out; }
-@keyframes arrive { from { opacity: 0; transform: translateY(-8px) scale(.97); } }
-.typing { height: 22px; display: flex; gap: 5px; align-items: center; visibility: hidden; }
+.entry.new { animation: arrive .35s ease-out; }
+@keyframes arrive { from { opacity: 0; transform: translateY(8px) scale(.97); } }
+.typing { height: 22px; display: flex; gap: 5px; align-items: center; visibility: hidden; flex: none; }
 .typing.on { visibility: visible; }
 .typing i { width: 7px; height: 7px; border-radius: 50%; background: var(--c); animation: hop 1s infinite; }
 .typing i:nth-child(2) { animation-delay: .15s; }
@@ -235,6 +236,7 @@ input {
   .card { padding: 8px; border-radius: 12px; }
   .option { gap: 5px; padding: 7px 6px; font-size: 13px; }
   .name { font-size: 16px; gap: 6px; }
+  .display { height: 180px; max-height: 180px; }
 }
 </style>
 </head>
@@ -445,29 +447,31 @@ function messagesOf(info) {
 }
 
 function renderMessages(box, messages) {
-  const newest = messages.slice(-MAX_MESSAGES).reverse();
-  const title = (m, i) => [i === 0 ? "Latest" : "", timeText(m.at)].filter(Boolean).join(" · ");
-  const signature = JSON.stringify(newest.map((m) => [m.key, m.text]));
+  // Messenger-style: oldest at top, newest at bottom (scrolls up for history).
+  const ordered = messages.slice(-MAX_MESSAGES);
+  const lastIdx = ordered.length - 1;
+  const title = (m, i) => [i === lastIdx ? "Latest" : "", timeText(m.at)].filter(Boolean).join(" · ");
+  const signature = JSON.stringify(ordered.map((m) => [m.key, m.text]));
   if (box.dataset.signature === signature) {          // only times changed
-    newest.forEach((m, i) => { box.children[i].firstChild.textContent = title(m, i); });
+    ordered.forEach((m, i) => { box.children[i].firstChild.textContent = title(m, i); });
     return;
   }
   const seen = box.seen;                              // undefined on first load: no animation
-  if (loaded) box.seen = new Set(newest.map((m) => m.key));
+  if (loaded) box.seen = new Set(ordered.map((m) => m.key));
   box.dataset.signature = signature;
-  box.classList.toggle("empty", !newest.length);
-  if (!newest.length) {
+  box.classList.toggle("empty", !ordered.length);
+  if (!ordered.length) {
     box.textContent = "No messages yet";
     return;
   }
-  box.replaceChildren(...newest.map((m, i) => {
+  box.replaceChildren(...ordered.map((m, i) => {
     const entry = el("div", "entry");
     if (seen && !seen.has(m.key)) entry.classList.add("new");
     entry.addEventListener("animationend", () => entry.classList.remove("new"));
     entry.append(el("small", "", title(m, i)), el("div", "", m.text));
     return entry;
   }));
-  box.scrollTop = 0;
+  box.scrollTop = box.scrollHeight;
 }
 
 const canEdit = (side) => role === side && connected && loaded;
@@ -875,3 +879,4 @@ start().catch(reportError);
 </script>
 </body>
 </html>
+
