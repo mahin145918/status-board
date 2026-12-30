@@ -332,19 +332,34 @@ function playBeep() {
     if (!Ctx) return;
     audioCtx = audioCtx || new Ctx();
     if (audioCtx.state === "suspended") audioCtx.resume().catch(() => {});
-    const osc = audioCtx.createOscillator();
-    const gain = audioCtx.createGain();
-    osc.type = "sine";
-    osc.frequency.setValueAtTime(880, audioCtx.currentTime);
-    gain.gain.setValueAtTime(0.001, audioCtx.currentTime);
-    gain.gain.exponentialRampToValueAtTime(0.14, audioCtx.currentTime + 0.015);
-    gain.gain.exponentialRampToValueAtTime(0.0001, audioCtx.currentTime + 0.24);
-    osc.connect(gain);
-    gain.connect(audioCtx.destination);
-    osc.start();
-    osc.stop(audioCtx.currentTime + 0.26);
+
+    const now = audioCtx.currentTime;
+    const compressor = audioCtx.createDynamicsCompressor();
+    compressor.threshold.setValueAtTime(-14, now);
+    compressor.knee.setValueAtTime(18, now);
+    compressor.ratio.setValueAtTime(6, now);
+    compressor.connect(audioCtx.destination);
+
+    const tone = (freq, start, dur, peak) => {
+      const osc = audioCtx.createOscillator();
+      const gain = audioCtx.createGain();
+      osc.type = "triangle";
+      osc.frequency.setValueAtTime(freq, start);
+      gain.gain.setValueAtTime(0.001, start);
+      gain.gain.exponentialRampToValueAtTime(peak, start + 0.015);
+      gain.gain.exponentialRampToValueAtTime(0.0001, start + dur);
+      osc.connect(gain);
+      gain.connect(compressor);
+      osc.start(start);
+      osc.stop(start + dur + 0.02);
+    };
+
+    // Double chime: clear enough to notice, not harsh
+    tone(987.77, now, 0.14, 0.45);        // B5
+    tone(1318.51, now + 0.13, 0.24, 0.52); // E6
   } catch {}
 }
+
 
 function clearTabAlert() {
   clearInterval(alertTimer);
